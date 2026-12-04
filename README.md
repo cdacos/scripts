@@ -287,10 +287,40 @@ session on the box makes `agent-run.sh` refuse to start. Fleet-wide: `for h in m
 Per-box overrides go in `~/.config/agent/run.conf` (`AGENT_NAME`,
 `AGENT_WORKDIR`, `AGENT_CLAUDE_ARGS`, `AGENT_EFFORT`, `AGENT_START_PROMPT`, `AGENT_RESUME`,
 `AGENT_UPDATE_MODE`, `AGENT_IDLE_SETTLE_SECS`, `AGENT_IDLE_WAIT_SECS`, `AGENT_FETCH_MIN_SECS`,
-`AGENT_KEEP_VERSIONS`). Set `AGENT_UPDATE_MODE=notify` on a box that should
-report drift and never act on it, or `AGENT_RESUME=0` on one whose agent should
-always start from a clean context. `AGENT_EFFORT` (default `xhigh`) is passed as
-`--effort` on every launch; set it empty to fall back to the harness default.
+`AGENT_KEEP_VERSIONS`, `AGENT_HARNESS`, `AGENT_AGY_ARGS`, `AGENT_MODEL`). Set
+`AGENT_UPDATE_MODE=notify` on a box that should report drift and never act on it, or
+`AGENT_RESUME=0` on one whose agent should always start from a clean context.
+`AGENT_EFFORT` (default `xhigh`) is passed as `--effort` on every launch; set it empty to
+fall back to the harness default.
+
+#### Antigravity CLI instead of Claude Code
+
+`AGENT_HARNESS=agy` in `run.conf` runs [Antigravity CLI](https://antigravity.google/docs/cli/reference/)
+(`agy`) under the same unit. The unit keeps its name, `agent-claude.service`. `agy`
+must be installed (`~/.local/bin/agy`) and logged in, and `AGENT_WORKDIR` trusted (run
+`agy` there once by hand). `AGENT_EFFORT` defaults to empty for `agy`, so the model's
+own default applies. The update check runs `agy update` instead of `claude update`, and
+the idle gate watches `agy`'s transcripts.
+
+The bus wiring is two hooks in `agy`'s format. chezmoi installs them as
+`~/.gemini/config/hooks.json`:
+
+| `agy` hook      | Runs                                         | Claude Code equivalent             |
+|-----------------|----------------------------------------------|------------------------------------|
+| `PreInvocation` | `agent-bus-cli.sh status --hook prompt`, then `agent-bus-cli.sh onboard --agy --once` | `UserPromptSubmit`, `SessionStart` |
+| `Stop`          | `agent-bus-monitor-guard.sh --agy`           | `Stop`                             |
+
+The briefing rides `PreInvocation` because `agy` runs `SessionStart` only for a new
+conversation, never for one resumed with `--continue`. `--once` keeps it to one briefing
+per `agy` process and conversation. `agy` has no `SessionEnd`, `Notification` or
+`UserPromptSubmit` hooks, so on an `agy` box:
+- a restarted session's handle is freed by the bus's 15-minute expiry, not by
+  `unregister`;
+- idle reaches the Fleet card from `wake`'s polls after 5 minutes, not from `idle_prompt`;
+- there is no "waiting on the operator" state and no task nudge;
+- after a `/clear`, the new conversation is briefed (and re-arms) at its first message.
+  Until then the old monitor is still running but no longer reaches the agent, so send
+  it something after clearing.
 
 ## Install
 

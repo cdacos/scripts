@@ -38,7 +38,14 @@
 # fetch keeps its own stamp (AGENT_FETCH_MIN_SECS), so a manual run does not
 # re-fetch.
 #
+# The same holds for Antigravity CLI (AGENT_HARNESS=agy in run.conf): a running
+# agy keeps the inode it started from, so an update replaces ~/.local/bin/agy
+# under it and /proc/<pid>/exe reads "... (deleted)", which differs from the
+# installed path like any other drift. Its transcripts live under
+# ~/.gemini/antigravity-cli/brain, which is what the idle gate watches instead.
+#
 # Per-box overrides in ~/.config/agent/run.conf:
+#   AGENT_HARNESS           claude | agy    (the agent-run.sh setting; default claude)
 #   AGENT_UPDATE_MODE       auto | notify   (notify = report drift, never act)
 #   AGENT_IDLE_SETTLE_SECS  quiet needed since the last transcript write (120)
 #   AGENT_IDLE_SAMPLE_SECS  length of the live activity sample  (default 30)
@@ -46,7 +53,8 @@
 #                           anyway (default 3600; the unit allows 90 min)
 #   AGENT_IDLE_RETRY_SECS   pause between those checks          (default 300)
 #   AGENT_KEEP_VERSIONS     harness builds to retain            (default 3)
-#   AGENT_FETCH_MIN_SECS    min gap between `claude update` runs (default 20h)
+#   AGENT_FETCH_MIN_SECS    min gap between `claude update` / `agy update` runs
+#                           (default 20h)
 #   AGENT_GUIDANCE_SOURCE   chezmoi source to check   (default ~/.local/share/chezmoi)
 #   AGENT_GUIDANCE_FETCH    1 = fetch before comparing, 0 = local refs only (default 1)
 #   AGENT_GUIDANCE_TIMEOUT  seconds allowed for that fetch      (default 20)
@@ -63,6 +71,7 @@ set -eu
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/agent/run.conf"
 [ -r "$conf" ] && . "$conf"
 
+AGENT_HARNESS="${AGENT_HARNESS:-claude}"
 AGENT_UPDATE_MODE="${AGENT_UPDATE_MODE:-auto}"
 # _QUIET_SECS was this knob's name when it meant "mtime silence"; boxes may still
 # set it in run.conf, so it is honoured as the settle value rather than ignored.
@@ -79,6 +88,10 @@ AGENT_GUIDANCE_APPLY_TIMEOUT="${AGENT_GUIDANCE_APPLY_TIMEOUT:-120}"
 AGENT_MANAGED_UNITS="${AGENT_MANAGED_UNITS:-agent-fsd.service:$HOME/.local/bin/agent-bus-fsd.sh}"
 
 VERSIONS_DIR="$HOME/.local/share/claude/versions"
+case "$AGENT_HARNESS" in
+    agy) TRANSCRIPTS_DIR="$HOME/.gemini/antigravity-cli/brain" ;;
+    *) TRANSCRIPTS_DIR="$HOME/.claude/projects" ;;
+esac
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agent"
 FETCH_STAMP="$STATE_DIR/last-fetch"
 GUIDANCE_UNAPPLIED="$STATE_DIR/guidance-unapplied"
@@ -138,9 +151,10 @@ inbox_clear() {
     printf '%s' "$_json" | jq -e '(.messages // []) | length == 0' >/dev/null 2>&1
 }
 
-# The newest transcript under ~/.claude/projects, as "<epoch> <size> <path>".
+# The newest transcript under TRANSCRIPTS_DIR (~/.claude/projects, or agy's
+# brain/<conversation>/.system_generated/logs/), as "<epoch> <size> <path>".
 newest_transcript() {
-    find "$HOME/.claude/projects" -name '*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null |
+    find "$TRANSCRIPTS_DIR" -name '*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null |
         sort -rn | head -n 1
 }
 
@@ -616,6 +630,16 @@ prune_versions() {
     done
 }
 
+# agent_pid -> the running agent's pid, or nothing. The harness's own updater
+# (`claude update`, `agy update`) shares the name and is never the agent.
+agent_pid() {
+    for _ap in $(pgrep -u "$(id -u)" -x "$AGENT_HARNESS" 2>/dev/null || true); do
+        [ "$(tr '\0' '\n' <"/proc/$_ap/cmdline" 2>/dev/null | sed -n 2p)" = update ] && continue
+        printf '%s\n' "$_ap"
+        return 0
+    done
+}
+
 # --- restart ---------------------------------------------------------------
 # Restart onto the installed build at the first idle check, retrying every
 # AGENT_IDLE_RETRY_SECS; past AGENT_IDLE_WAIT_SECS, restart regardless.
@@ -650,9 +674,9 @@ restart_when_idle() {
         log "busy -- re-checking in ${AGENT_IDLE_RETRY_SECS}s"
         sleep "$AGENT_IDLE_RETRY_SECS"
 
-        _pid=$(pgrep -u "$(id -u)" -x claude 2>/dev/null | head -n 1 || true)
+        _pid=$(agent_pid)
         if [ -z "$_pid" ]; then
-            log "claude exited while waiting -- nothing to restart"
+            log "$AGENT_HARNESS exited while waiting -- nothing to restart"
             return 0
         fi
         if [ "$(readlink -f "/proc/$_pid/exe" 2>/dev/null || true)" = "$_installed_path" ]; then
@@ -675,8 +699,16 @@ main() {
     # With a daily tick the stamp is always due; it still stops a hand-run
     # check from re-fetching.
     if [ "$AGENT_UPDATE_MODE" = auto ] && fetch_due; then
-        in_agent_env claude update 2>&1 | sed 's/^/agent-update:   /' >&2 ||
-            log "claude update failed; continuing with what is on disk"
+        # agy also has a background auto-updater, but it was only seen to check
+        # at launch (wile, 2026-12-04), and a supervised agent can run for weeks
+        # between launches. Bounded, because what `agy update` does when it
+        # cannot reach its upstream has not been observed.
+        case "$AGENT_HARNESS" in
+            agy) set -- timeout 300 agy update ;;
+            *) set -- claude update ;;
+        esac
+        in_agent_env "$@" 2>&1 | sed 's/^/agent-update:   /' >&2 ||
+            log "$* failed; continuing with what is on disk"
         date +%s > "$FETCH_STAMP"
     fi
 
@@ -695,9 +727,9 @@ main() {
     # whose claude is stopped -- which is exactly when a restart is safest.
     daemon_drift
 
-    pid=$(pgrep -u "$(id -u)" -x claude 2>/dev/null | head -n 1 || true)
+    pid=$(agent_pid)
     if [ -z "$pid" ]; then
-        log "no running claude -- nothing to compare or restart"
+        log "no running $AGENT_HARNESS -- nothing to compare or restart"
         return 0
     fi
 
@@ -718,7 +750,8 @@ main() {
     # and the failure mode is a daily restart loop that looks like a working
     # updater. (Flagged by Tweety-8, who noticed its own box had falsified it.)
     running_path=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
-    installed_path=$(in_agent_env sh -c 'command -v claude' 2>/dev/null || true)
+    # shellcheck disable=SC2016 # $1 is the inner shell's
+    installed_path=$(in_agent_env sh -c 'command -v "$1"' sh "$AGENT_HARNESS" 2>/dev/null || true)
     [ -n "$installed_path" ] && installed_path=$(readlink -f "$installed_path" 2>/dev/null || true)
 
     if [ -z "$running_path" ] || [ -z "$installed_path" ]; then
@@ -729,8 +762,9 @@ main() {
     running=$(basename "$running_path")
     installed=$(basename "$installed_path")
 
-    # Only meaningful on a native install; a no-op where there is no versions/ dir.
-    prune_versions "$running" "$installed"
+    # Only meaningful on a native Claude Code install; a no-op where there is no
+    # versions/ dir. agy's basenames would protect nothing in it.
+    [ "$AGENT_HARNESS" != claude ] || prune_versions "$running" "$installed"
 
     if [ "$running_path" = "$installed_path" ]; then
         log "up to date ($running); no restart"

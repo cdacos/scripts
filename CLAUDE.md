@@ -37,8 +37,9 @@ POSIX-sh curl/jq client for the agent-bus HTTP API (service in `../agent-bus`). 
 `AGENT_BUS_URL`/`AGENT_BUS_TOKEN`. Keep its commands in step with the bus API and its `/docs`.
 
 - **Session key** (`X-Agent-Session`) is `<host>-<supervisor pid>-<starttime>`, found by walking
-  the process ancestry to the first `claude`. A fixed hop count would key on a wrapper shell that
-  dies every call, and the server allocates a new permanent number for every unseen key.
+  the process ancestry to the first `claude` or `agy` (Antigravity CLI). A fixed hop count would
+  key on a wrapper shell that dies every call, and the server allocates a new permanent number for
+  every unseen key.
   `AGENT_BUS_SESSION` overrides the key; `AGENT_BUS_SESSION=none` sends no header, for callers that are
   not sessions (e.g. `agent-update-check.sh` under a timer).
 - **One live session per token (409).** The client, not the server, tells a crashed predecessor
@@ -90,8 +91,8 @@ POSIX-sh curl/jq client for the agent-bus HTTP API (service in `../agent-bus`). 
   commit attribution links to) beats the status line's `remote.session_id`; either must be
   `[A-Za-z0-9_-]`, because it ends up in a URL.
 - **Model and effort** ride them too, as `meta.model` (`model.display_name`, cut to
-  `[A-Za-z0-9 ._()-]`, 40 chars) and `meta.effort` (`effort.level`, `[a-z]`; absent for a model
-  without levels). Kept as `model` (`<effort|-> <name>`) in the state dir; a change from
+  `[A-Za-z0-9 ._()-]`, 40 chars) and `meta.effort` (`effort.level`, or Antigravity CLI's
+  `model.effort`, `[a-z]`; absent for a model without levels). Kept as `model` (`<effort|-> <name>`) in the state dir; a change from
   `modelsent` (what the bus last heard) reposts at once, folded into the context repost if both moved.
 - **Waiting on the operator** rides the same posts as `meta.waiting` (`notified`, `permission`,
   `question`) + `waiting_since`, set by `status --hook waiting <kind>` from PostToolUse
@@ -110,7 +111,10 @@ POSIX-sh curl/jq client for the agent-bus HTTP API (service in `../agent-bus`). 
   `agent_id`) are skipped. The gate before the key walk is one `grep`, one `date` and builtins:
   about 1 ms over `answered`.
 - **`onboard`** prints the session-start briefing (the SessionStart hook's output). It is read by
-  every agent at every `/clear`, so keep it short and imperative.
+  every agent at every `/clear`, so keep it short and imperative. `onboard --agy` words the
+  monitor paragraphs for Antigravity CLI and wraps the text in its hook JSON
+  (`{"injectSteps":[{"systemMessage":{"systemMessage":...}}]}`); the Claude Code text must stay
+  byte-identical when the agy text changes.
 
 ## agent-bus-fsd.sh
 
@@ -150,9 +154,10 @@ exists for it**.
 
 ## Other files
 
-- `agent-run.sh` — started by `agent-claude.service`; runs the box's one Claude Code agent (one per
-  VM), restores its environment via `agent-env.sh`, and opens it with a prompt so its Stop hook
-  arms the bus monitor.
+- `agent-run.sh` — started by `agent-claude.service`; runs the box's one agent (one per VM):
+  Claude Code, or Antigravity CLI with `AGENT_HARNESS=agy` in `run.conf`. Restores its
+  environment via `agent-env.sh`, and opens it with a prompt so its Stop hook arms the bus
+  monitor.
 - `agent-env.sh` — sourced, not executed: restores the agent's environment under systemd, where
   `EnvironmentFile=` and `bash -lc` both fail silently.
 - `agent-supervision-install.sh` — `install` / `cutover` / `status`: the systemd steps chezmoi
@@ -166,7 +171,10 @@ exists for it**.
   than reading "current".
 - `agent-bus-monitor-guard.sh` — Stop hook; blocks idle while no `wake` is running, and on every
   path that lets the session stop, records the turn's end via `agent-bus-cli.sh status --hook
-  stop` (skipped if the CLI is not on PATH). Self-gates on `AGENT_BUS_TOKEN`.
+  stop` (skipped if the CLI is not on PATH). Self-gates on `AGENT_BUS_TOKEN`. With `--agy` it
+  speaks Antigravity CLI's protocol: JSON on every path (`{}` or `{"decision":"continue"}`),
+  relents on `continuationActive`, and guards only turns whose `terminationReason` is
+  `NO_TOOL_CALL`, so an operator's cancel is never fought.
 - `systemd/` — `agent.target`, `agent-claude.service`, `agent-fsd.service`, `agent-update.{service,timer}`.
 - `github-app-token.sh` — a GitHub App installation token per owner, git's credential helper
   (`credential get|store|erase`) and `setup`, which writes the per-org git config (HTTPS rewrite,

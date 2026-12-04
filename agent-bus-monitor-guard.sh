@@ -1,8 +1,8 @@
 #!/bin/sh
-# agent-bus-monitor-guard.sh - Claude Code Stop-hook guard for agent-bus monitor
-# agents. It refuses to let a bus session go idle unless an
-# `agent-bus-cli.sh wake` background task is running, keeping the real-time
-# inbox channel armed. Reads the hook JSON on stdin. Self-contained (no deps
+# agent-bus-monitor-guard.sh - Stop-hook guard for agent-bus monitor agents,
+# for Claude Code and, with --agy, for Antigravity CLI. It refuses to let a bus
+# session go idle unless an `agent-bus-cli.sh wake` background task is running,
+# keeping the real-time inbox channel armed. Reads the hook JSON on stdin. Self-contained (no deps
 # on other files in this repo); install it on PATH beside agent-bus-cli.sh.
 #
 # Self-gating: exits silently unless AGENT_BUS_TOKEN is set (presence of a bus
@@ -10,9 +10,27 @@
 # always carry the token; the host user's ordinary dev sessions do not. This
 # keeps ~/.claude/settings.json a dumb dispatcher (`agent-bus-monitor-guard.sh`
 # bare), same pattern as `agent-bus-cli.sh onboard`.
+#
+# Antigravity CLI (`agent-bus-monitor-guard.sh --agy` in ~/.gemini/config/
+# hooks.json) speaks a different protocol on both ends. Its Stop input carries
+# executionNum (0, then 1 for the stop that follows one a Stop hook turned
+# back) and terminationReason; its output must be JSON on every path, `{}` to
+# allow and {"decision":"continue","reason":...} to send the agent back to work,
+# the reason reaching it as a system message. Its continuationActive flag is
+# documented as the "already turned back" signal but read false on the second
+# stop (agy 1.5.24, wile, 2026-12-04), so executionNum is what counts.
+
+agy=''
+[ "${1:-}" = --agy ] && agy=1
+
+# allow -- let the session stop. agy reads a reply on every path.
+allow() {
+    [ -z "$agy" ] || printf '{}\n'
+    exit 0
+}
 
 # Off the bus -> no monitor to guard; allow the stop.
-[ -n "${AGENT_BUS_TOKEN:-}" ] || exit 0
+[ -n "${AGENT_BUS_TOKEN:-}" ] || allow
 
 input=$(cat 2>/dev/null)
 
@@ -26,18 +44,37 @@ record_stop() {
     agent-bus-cli.sh status --hook stop </dev/null >/dev/null 2>&1 || true
 }
 # If we already blocked once this turn, relent -- Claude Code caps consecutive
-# Stop-hook blocks, and we never want to trap the agent.
+# Stop-hook blocks, and we never want to trap the agent. agy says the same with
+# a non-zero executionNum, or (if it ever starts setting it) continuationActive.
 case "$input" in
-    *'"stop_hook_active":true'* | *'"stop_hook_active": true'*)
+    *'"stop_hook_active":true'* | *'"stop_hook_active": true'* | \
+        *'"continuationActive":true'* | *'"continuationActive": true'* | \
+        *'"executionNum":'[1-9]* | *'"executionNum": '[1-9]*)
         record_stop
-        exit 0
+        allow
         ;;
 esac
 
-# supervisor_pid -> the `claude` session that owns this hook invocation. Walk
-# the ancestry to the first `claude` rather than guessing a hop count: the
-# harness wraps each hook in a shell, so a fixed guess keys on a wrapper that
-# dies every call. Mirrors agent-bus-cli.sh's session_supervisor -- duplicated
+# agy also runs Stop when a turn ends for reasons that are not the agent
+# finishing: the operator cancelled it, it errored, it hit a limit. Sending the
+# agent back to work then would fight the operator or loop on the error, so only
+# a turn that ended normally (the model made no further tool call) is guarded.
+if [ -n "$agy" ]; then
+    reason=$(printf '%s' "$input" |
+        sed -n 's/.*"terminationReason"[[:space:]]*:[[:space:]]*"\([A-Za-z_]*\)".*/\1/p' | head -n 1)
+    case "$reason" in
+        '' | NO_TOOL_CALL) ;;
+        *)
+            record_stop
+            allow
+            ;;
+    esac
+fi
+
+# supervisor_pid -> the `claude` or `agy` session that owns this hook
+# invocation. Walk the ancestry to the first one rather than guessing a hop
+# count: the harness wraps each hook in a shell, so a fixed guess keys on a
+# wrapper that dies every call. Mirrors agent-bus-cli.sh's session_supervisor -- duplicated
 # deliberately, since this script is distributed standalone.
 supervisor_pid() {
     _sv=$PPID
@@ -45,7 +82,7 @@ supervisor_pid() {
     while [ "$_hops" -lt 10 ]; do
         case "$_sv" in '' | 0 | 1 | *[!0-9]*) break ;; esac
         case $(ps -o comm= -p "$_sv" 2>/dev/null) in
-            claude | */claude)
+            claude | */claude | agy | */agy)
                 printf '%s\n' "$_sv"
                 return 0
                 ;;
@@ -117,6 +154,11 @@ monitor_armed() {
 # Monitor already armed -> fine to stop.
 if monitor_armed; then
     record_stop
+    allow
+fi
+
+if [ -n "$agy" ]; then
+    printf '%s\n' '{"decision":"continue","reason":"No agent-bus monitor is armed. Run agent-bus-cli.sh wake as a background command and do not wait for it (it long-polls until mail arrives, and you are woken when it exits), then you may stop. Do not pass --ack -- once you have handled a message, ack its id (agent-bus-cli.sh ack <id>...), never on delivery and never ack-all."}'
     exit 0
 fi
 

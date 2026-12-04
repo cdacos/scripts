@@ -25,13 +25,28 @@ UNITS="agent.target agent-claude.service agent-fsd.service agent-update.timer"
 log() { echo "$(date -Is) $*"; }
 die() { echo "install: $*" >&2; exit 1; }
 
-# The claude processes that are agents. `claude update` has the same name but is
-# the updater: it must never be the holder that makes `up` refuse, nor a target
-# of cutover's kill.
+# The claude (or agy, for an AGENT_HARNESS=agy box) processes that are agents.
+# `claude update` has the same name but is the updater: it must never be the
+# holder that makes `up` refuse, nor a target of cutover's kill. agy's other
+# subcommands and its print mode are tools, not agents, by the same argument.
 agent_pids() {
     for _p in $(pgrep -u "$(id -u)" -x claude 2>/dev/null || true); do
         [ "$(tr '\0' '\n' <"/proc/$_p/cmdline" 2>/dev/null | sed -n 2p)" = update ] || echo "$_p"
     done
+    for _p in $(pgrep -u "$(id -u)" -x agy 2>/dev/null || true); do
+        case "$(tr '\0' '\n' <"/proc/$_p/cmdline" 2>/dev/null | sed -n 2p)" in '' | -*) ;; *) continue ;; esac
+        tr '\0' '\n' <"/proc/$_p/cmdline" 2>/dev/null | grep -qxE -- '-p|--print|--prompt' || echo "$_p"
+    done
+}
+
+# The harness agent-run.sh will start: AGENT_HARNESS from run.conf.
+run_conf_harness() {
+    conf="${XDG_CONFIG_HOME:-$HOME/.config}/agent/run.conf"
+    # shellcheck disable=SC1090
+    (
+        [ ! -r "$conf" ] || . "$conf"
+        echo "${AGENT_HARNESS:-claude}"
+    )
 }
 
 any_alive() {
@@ -228,14 +243,15 @@ cmd_status() {
     echo "--- agent ---"
     pid=$(agent_pids | head -n 1)
     if [ -z "$pid" ]; then
-        echo "no claude running"
+        echo "no agent running"
     else
+        harness=$(cat "/proc/$pid/comm" 2>/dev/null || echo claude)
         running=$(basename "$(readlink "/proc/$pid/exe" 2>/dev/null || echo unknown)")
-        installed=$(basename "$(readlink -f "$HOME/.local/bin/claude" 2>/dev/null || echo unknown)")
+        installed=$(basename "$(readlink -f "$HOME/.local/bin/$harness" 2>/dev/null || echo unknown)")
         supervised=no
         systemctl --user show agent-claude.service -p ControlGroup --value 2>/dev/null | grep -q . &&
             grep -q "agent-claude.service" "/proc/$pid/cgroup" 2>/dev/null && supervised=yes
-        echo "pid $pid  running $running  installed $installed  supervised=$supervised"
+        echo "$harness pid $pid  running $running  installed $installed  supervised=$supervised"
         [ "$running" = "$installed" ] || echo "DRIFT: a restart would move it to $installed"
     fi
     echo "--- next start ---"
@@ -258,7 +274,20 @@ next_start() {
         return 0
     fi
     trust=unknown
-    if command -v jq >/dev/null 2>&1; then
+    harness=$(run_conf_harness)
+    if [ "$harness" = agy ] && command -v jq >/dev/null 2>&1; then
+        f="$HOME/.gemini/antigravity-cli/settings.json"
+        if [ -r "$f" ]; then
+            rc=0
+            jq -e --arg a "$wd" --arg b "$wdp" \
+                '(.trustedWorkspaces // []) | index($a) != null or index($b) != null' \
+                "$f" >/dev/null 2>&1 || rc=$?
+            case $rc in
+                0) trust=yes ;;
+                1) trust=NO ;;
+            esac
+        fi
+    elif command -v jq >/dev/null 2>&1; then
         for f in "$HOME/.claude.json" ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR/.claude.json"}; do
             [ -r "$f" ] || continue
             rc=0
@@ -271,7 +300,7 @@ next_start() {
             esac
         done
     fi
-    echo "workdir $wd  trusted=$trust"
+    echo "$harness  workdir $wd  trusted=$trust"
     [ "$trust" != NO ] ||
         echo "ACTION NEEDED: the next start will stop at the folder-trust prompt -- answer it in tmux -L agent attach"
 }

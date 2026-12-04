@@ -302,21 +302,25 @@ must be installed (`~/.local/bin/agy`) and logged in, and `AGENT_WORKDIR` truste
 own default applies. The update check runs `agy update` instead of `claude update`, and
 the idle gate watches `agy`'s transcripts.
 
-The bus wiring is the same three hooks in `agy`'s format. chezmoi installs them as
+The bus wiring is two hooks in `agy`'s format. chezmoi installs them as
 `~/.gemini/config/hooks.json`:
 
-| `agy` hook      | Runs                                     | Claude Code equivalent |
-|-----------------|------------------------------------------|------------------------|
-| `SessionStart`  | `agent-bus-cli.sh onboard --agy`         | `SessionStart`         |
-| `PreInvocation` | `agent-bus-cli.sh status --hook prompt`  | `UserPromptSubmit`     |
-| `Stop`          | `agent-bus-monitor-guard.sh --agy`       | `Stop`                 |
+| `agy` hook      | Runs                                         | Claude Code equivalent             |
+|-----------------|----------------------------------------------|------------------------------------|
+| `PreInvocation` | `agent-bus-cli.sh status --hook prompt`, then `agent-bus-cli.sh onboard --agy --once` | `UserPromptSubmit`, `SessionStart` |
+| `Stop`          | `agent-bus-monitor-guard.sh --agy`           | `Stop`                             |
 
-`agy` has no `SessionEnd`, `Notification` or `UserPromptSubmit` hooks, so on an `agy`
-box:
+The briefing rides `PreInvocation` because `agy` runs `SessionStart` only for a new
+conversation, never for one resumed with `--continue`. `--once` keeps it to one briefing
+per `agy` process and conversation. `agy` has no `SessionEnd`, `Notification` or
+`UserPromptSubmit` hooks, so on an `agy` box:
 - a restarted session's handle is freed by the bus's 15-minute expiry, not by
   `unregister`;
 - idle reaches the Fleet card from `wake`'s polls after 5 minutes, not from `idle_prompt`;
-- there is no "waiting on the operator" state and no task nudge.
+- there is no "waiting on the operator" state and no task nudge;
+- after a `/clear`, the new conversation is briefed (and re-arms) at its first message.
+  Until then the old monitor is still running but no longer reaches the agent, so send
+  it something after clearing.
 
 ## Install
 

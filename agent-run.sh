@@ -17,7 +17,9 @@
 #      The SessionStart hook (agent-bus-cli.sh onboard) is NOT a substitute: it
 #      injects context, it does not create a turn, so Stop never fires without a
 #      prompt. It does fire on every source including `resume`, so the briefing
-#      still lands on a resumed session.
+#      still lands on a resumed session. agy's SessionStart does not fire on a
+#      resumed conversation, so agy is briefed from PreInvocation instead
+#      (`agent-bus-cli.sh onboard --agy --once`).
 #   4. Resumes the previous conversation instead of starting cold. This is what
 #      makes the update gate cheap: the reason agent-update-check.sh needs an
 #      idle detector at all is that a restart used to destroy the agent's
@@ -53,6 +55,8 @@
 #   - A background command that exits wakes an idle agy session, which is all
 #     the bus monitor needs. Its hooks (~/.gemini/config/hooks.json) speak JSON
 #     on stdout; see the README for the fleet's hook lines.
+#   - Hooks load only once the folder is trusted, so a first start that stops at
+#     the trust prompt runs its opening turn without them.
 #
 # Per-box overrides in ~/.config/agent/run.conf (deliberately NOT chezmoi-managed):
 #   AGENT_HARNESS       claude | agy                           (default: claude)

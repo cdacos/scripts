@@ -105,7 +105,12 @@ Commands:
                               session for the Fleet card, posting again when use
                               has moved AGENT_STATUS_CONTEXT_STEP (10) points, or
                               the model or effort has changed, since the bus last
-                              heard.
+                              heard. Antigravity CLI's status line only teaches
+                              it each model's window, name and effort.
+  status --hook usage         For Antigravity CLI's Stop hook: reads its JSON on
+                              stdin and records the bus conversation's context
+                              use and model from its transcript, as `--hook
+                              context` does for Claude Code.
   docs                        Show the server's usage documentation
   -h, --help                  Show this help
 
@@ -744,8 +749,11 @@ emit_heartbeat() {
 #   waiting "<kind> <epoch>" -- the session is waiting on the operator (see
 #           status_mark_waiting); absent otherwise
 #   nudged  the `turn` epoch of the last turn reminded to state a task
-#   context "<used %> <window tokens>" -- from the status line (status_context);
-#           absent until the session's first reply, and again after a /clear
+#   context "<used %> <window tokens>" -- from the status line (status_context),
+#           or for Antigravity CLI the Stop hook (status_agy_usage); absent
+#           until the session's first reply, and again after a /clear
+#   agymodels Antigravity CLI only: "<model id>TAB<name>TAB<window>TAB<effort>",
+#           one line per model its status line has described (status_agy_models)
 #   remote  the Remote Control session id (session_...), from the status line;
 #           for Antigravity CLI "<instance> agy [<conversation>]" (see
 #           status_agy_remote). Absent while Remote Control is off
@@ -1077,6 +1085,22 @@ status_remote_ok() {
     [ "${#1}" -le 80 ]
 }
 
+# status_is_agy -- 0 when this session runs under Antigravity CLI.
+status_is_agy() {
+    case "$SESSION_SUPERVISOR" in '' | *[!0-9]*) return 1 ;; esac
+    case $(ps -o comm= -p "$SESSION_SUPERVISOR" 2>/dev/null) in
+        agy | */agy) return 0 ;;
+    esac
+    return 1
+}
+
+# status_agy_conv -> this agy process's bus conversation, from AGY_BRIEFED, or
+# nothing when the marker names another process.
+status_agy_conv() {
+    _ac_first=$(sed -n '1p' "$AGY_BRIEFED" 2>/dev/null) || _ac_first=''
+    case "$_ac_first" in "$SESSION_KEY "?*) printf '%s\n' "${_ac_first#* }" ;; esac
+}
+
 # status_agy_remote <dir> -> "<instance> agy [<conversation>]", the Remote
 # Control address of this Antigravity CLI session, which the Fleet card opens as
 # https://antigravity.google.com/r/<instance>?p=c%2F<conversation>. Fails for any
@@ -1088,11 +1112,7 @@ status_remote_ok() {
 # session, from AGY_BRIEFED. Once both are known the cached line stands. Until
 # the instance is, the log, which only grows, is searched at most once a minute.
 status_agy_remote() {
-    case "$SESSION_SUPERVISOR" in '' | *[!0-9]*) return 1 ;; esac
-    case $(ps -o comm= -p "$SESSION_SUPERVISOR" 2>/dev/null) in
-        agy | */agy) ;;
-        *) return 1 ;;
-    esac
+    status_is_agy || return 1
     _ar_id=''
     _ar_was=$(sed -n '1p' "$1/remote" 2>/dev/null) || _ar_was=''
     case "$_ar_was" in
@@ -1118,9 +1138,7 @@ status_agy_remote() {
         status_remote_ok "$_ar_id" || return 1
         rm -f "$_ar_probe" 2>/dev/null
     fi
-    _ar_conv=''
-    _ar_first=$(sed -n '1p' "$AGY_BRIEFED" 2>/dev/null) || _ar_first=''
-    case "$_ar_first" in "$SESSION_KEY "*) _ar_conv=${_ar_first#* } ;; esac
+    _ar_conv=$(status_agy_conv)
     status_remote_ok "$_ar_conv" || _ar_conv=''
     if [ -n "$_ar_conv" ]; then
         printf '%s agy %s\n' "$_ar_id" "$_ar_conv"
@@ -1148,6 +1166,97 @@ status_agy_note() {
 status_context() {
     # A session with no status directory has never posted: nothing to correct.
     [ -n "$1" ] && [ -d "$1" ] || return 0
+    # Antigravity CLI runs its status line only for the conversation its TUI
+    # shows. A fresh `agy --remote-control -i` starts two conversations at once,
+    # and on most starts the empty one wins the TUI (wile, agy 1.5.25,
+    # 2026-12-05), so the status line describes a conversation that is not the
+    # bus session. agy's figures come from its Stop hook instead
+    # (status_agy_usage); the status line only describes the model.
+    if status_is_agy; then
+        status_agy_models "$1"
+        return 0
+    fi
+    status_context_apply "$1"
+}
+
+# status_agy_models <dir> -- from Antigravity CLI's status line JSON (stdin),
+# record its model's window, effort and name in agymodels, which the Stop hook
+# has no other way to learn. The status line names the model by its label
+# ("Gemini 4 Neon (High)", in both model.id and model.display_name); the hook
+# and the transcript by its id (gemini-4-neon-high), which is the label
+# lowercased with each run of other characters turned into one '-'. That holds
+# for every model `agy models` lists but "Orchestrator (Neon)" (wile, agy
+# 1.5.25, 2026-12-05); a model it misses is named by its id and has no figure.
+status_agy_models() {
+    _am=$(jq -r '[(.model.display_name // .model.id // "" | tostring),
+                  (.context_window.context_window_size // "" | tostring),
+                  (.model.effort // "" | tostring)] | @tsv' 2>/dev/null) || return 0
+    _am_name=$(printf '%s' "$_am" | cut -f1)
+    _am_id=$(printf '%s' "$_am_name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//')
+    [ -n "$_am_id" ] || return 0
+    _am_line=$(printf '%s\t%s' "$_am_id" "$_am")
+    grep -qsxF -- "$_am_line" "$1/agymodels" && return 0
+    _am_tmp="$1/agymodels.$$"
+    {
+        awk -F'\t' -v id="$_am_id" '$1 != id' "$1/agymodels" 2>/dev/null
+        printf '%s\n' "$_am_line"
+    } >"$_am_tmp" 2>/dev/null && mv -f "$_am_tmp" "$1/agymodels" 2>/dev/null
+    rm -f "$_am_tmp" 2>/dev/null || true
+}
+
+# status_agy_usage <dir> -- from Antigravity CLI's Stop hook JSON (stdin), record
+# the bus conversation's context use and model for the next post, as the status
+# line does for Claude Code. Its transcript logs each model call's tokens, and
+# input plus cache-read tokens is what the call held in context (wile, agy
+# 1.5.25, 2026-12-05). The window, effort and name come from agymodels; a model
+# the status line has not described is named by its id and reports no figure.
+status_agy_usage() {
+    [ -n "$1" ] && [ -d "$1" ] || return 0
+    status_is_agy || return 0
+    _au=$(jq -r '[(.conversationId // "" | tostring), (.transcriptPath // "" | tostring),
+                  (.modelName // "" | tostring)] | @tsv' 2>/dev/null) || return 0
+    _au_conv=$(printf '%s' "$_au" | cut -f1)
+    _au_tp=$(printf '%s' "$_au" | cut -f2)
+    _au_id=$(printf '%s' "$_au" | cut -f3)
+    # Any other conversation in this process (Remote Control, a TUI chat) is
+    # not the agent the card describes.
+    [ -n "$_au_conv" ] && [ "$_au_conv" = "$(status_agy_conv)" ] || return 0
+    _au_used=''
+    if [ -f "$_au_tp" ]; then
+        # One JSON object per line; the last model call is near the end.
+        _au_step=$(tail -n 200 "$_au_tp" 2>/dev/null |
+            jq -Rr 'fromjson? | objects | select(.type == "PLANNER_RESPONSE" and (.input_tokens | type) == "number")
+                    | [(.model // "" | tostring), (.input_tokens + ((.cache_read_tokens | numbers) // 0) | floor | tostring)]
+                    | @tsv' 2>/dev/null | tail -n 1)
+        if [ -n "$_au_step" ]; then
+            _au_used=$(printf '%s' "$_au_step" | cut -f2)
+            _au_m=$(printf '%s' "$_au_step" | cut -f1)
+            [ -z "$_au_m" ] || _au_id=$_au_m
+        fi
+    fi
+    case "$_au_id" in '' | *[!A-Za-z0-9._-]*) return 0 ;; esac
+    _au_row=$(awk -F'\t' -v id="$_au_id" '$1 == id { print; exit }' "$1/agymodels" 2>/dev/null)
+    _au_name=$(printf '%s' "$_au_row" | cut -f2)
+    _au_win=$(printf '%s' "$_au_row" | cut -f3)
+    _au_eff=$(printf '%s' "$_au_row" | cut -f4)
+    [ -n "$_au_name" ] || _au_name=$_au_id
+    # agy's model ids end in their effort level (gemini-4-neon-high).
+    if [ -z "$_au_eff" ]; then
+        case "$_au_id" in *-low | *-medium | *-high | *-xhigh) _au_eff=${_au_id##*-} ;; esac
+    fi
+    case "$_au_win" in '' | 0 | *[!0-9]*) _au_win='' ;; esac
+    case "$_au_used" in *[!0-9]*) _au_used='' ;; esac
+    jq -nc --arg used "$_au_used" --arg win "$_au_win" --arg eff "$_au_eff" --arg name "$_au_name" \
+        '{model: {display_name: $name, effort: $eff}}
+         + if $used == "" or $win == "" then {}
+           else {context_window: {used_percentage: (($used | tonumber) * 100 / ($win | tonumber)),
+                                  context_window_size: ($win | tonumber)}} end' |
+        status_context_apply "$1"
+}
+
+# status_context_apply <dir> -- the status line's figures (stdin JSON, in Claude
+# Code's shape) into the session's state, reposting when they have moved.
+status_context_apply() {
     # Antigravity CLI's status line reports used_percentage as a float and the
     # effort as model.effort; both are read here, so one parser serves both.
     _cx=$(jq -r '[(.context_window.used_percentage // "" | if type == "number" then floor else . end | tostring),
@@ -1606,7 +1715,7 @@ case "$cmd" in
                     answered)
                         grep -qsE '^(permission|question) ' "$STATUS_ROOT"/*/waiting || exit 0
                         ;;
-                    context)
+                    context | usage)
                         # Every reply runs the status line: a box with no
                         # session state yet has nothing to add to.
                         [ -d "$STATUS_ROOT" ] || exit 0
@@ -1646,6 +1755,7 @@ case "$cmd" in
                     stop) status_mark_stop ;;
                     idle) status_idle_check now ;;
                     context) status_context "$(status_dir)" ;;
+                    usage) status_agy_usage "$(status_dir)" ;;
                     waiting) status_mark_waiting "${3:-}" ;;
                     answered | tool)
                         _st_dir=$(status_dir)

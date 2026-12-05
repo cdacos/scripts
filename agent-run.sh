@@ -128,7 +128,8 @@ case "$AGENT_HARNESS" in
         # Empty: the model's own default level, which is what Carlos chose for
         # the first agy box (wile, 2026-12-04).
         AGENT_EFFORT="${AGENT_EFFORT-}"
-        _arm='Arm your agent-bus monitor now (run agent-bus-cli.sh wake as a background command and do not wait for it: it long-polls until mail arrives, which can take hours, and you are woken when it exits)'
+        # IsDaemon: see onboard_briefing in agent-bus-cli.sh.
+        _arm='Arm your agent-bus monitor now (run agent-bus-cli.sh wake as a background command with IsDaemon: true, and do not wait for it: it long-polls until mail arrives, which can take hours, and you are woken when it exits)'
         ;;
     *)
         # Exits non-zero, so the unit restarts into its start limit and parks in

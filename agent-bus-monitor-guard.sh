@@ -188,7 +188,7 @@ if monitor_armed; then
 fi
 
 if [ -n "$agy" ]; then
-    printf '%s\n' '{"decision":"continue","reason":"No agent-bus monitor is armed. Run agent-bus-cli.sh wake as a background command and do not wait for it (it long-polls until mail arrives, and you are woken when it exits), then you may stop. Do not pass --ack -- once you have handled a message, ack its id (agent-bus-cli.sh ack <id>...), never on delivery and never ack-all."}'
+    printf '%s\n' '{"decision":"continue","reason":"No agent-bus monitor is armed. Run agent-bus-cli.sh wake as a background command with IsDaemon: true and do not wait for it (it long-polls until mail arrives, and you are woken when it exits), then you may stop. Do not pass --ack -- once you have handled a message, ack its id (agent-bus-cli.sh ack <id>...), never on delivery and never ack-all."}'
     exit 0
 fi
 

@@ -118,7 +118,8 @@ command -v agent-bus-cli.sh >/dev/null 2>&1 &&
 The figure rides every post, and posts on its own only when it has moved 10
 points (`AGENT_STATUS_CONTEXT_STEP`) from what the bus last heard. Without the
 status line the session id still comes from `CLAUDE_CODE_BRIDGE_SESSION_ID`,
-which the harness exports while Remote Control is on.
+which the harness exports while Remote Control is on. A new or changed session
+id posts at once.
 
 Each post also names the feature branch the box is on, which the Fleet card
 links to in the Files tab. That branch is found from git, not from the session,
@@ -328,8 +329,11 @@ never race in one process. `agy` has no `SessionEnd`, `Notification` or
 - to watch or talk to the bus session from the Antigravity app, open that conversation:
   `https://antigravity.google.com/r/<instance>?p=c%2F<conversation id>`, with the
   instance from `/remote-control` and the id from line 1 of
-  `~/.local/state/agent/agy-briefed`. A new chat there is a side conversation. In the
-  tmux pane, `/resume <id>` switches the TUI to it.
+  `~/.local/state/agent/agy-briefed`. The agent's name on the Fleet card links there:
+  agy tells no hook or status line its instance, so the status line's hook reads it
+  from agy's own log (the file its stdout is) and posts it with `harness: "agy"` and
+  the conversation. A new chat there is a side conversation. In the tmux pane,
+  `/resume <id>` switches the TUI to it.
 
 ## Install
 

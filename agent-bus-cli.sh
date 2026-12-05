@@ -747,7 +747,9 @@ emit_heartbeat() {
 #   context "<used %> <window tokens>" -- from the status line (status_context);
 #           absent until the session's first reply, and again after a /clear
 #   remote  the Remote Control session id (session_...), from the status line;
-#           absent while Remote Control is off
+#           for Antigravity CLI "<instance> agy [<conversation>]" (see
+#           status_agy_remote). Absent while Remote Control is off
+#   agyprobe touched when agy's log was last searched for its instance in vain
 #   ctxsent the context figure a repost is on its way with; absent once posted
 #   model   "<effort> <model name>" -- from the status line; the effort is "-"
 #           for a model without effort levels. Absent until it first runs
@@ -759,6 +761,9 @@ STATUS_NUDGE_AFTER="${AGENT_STATUS_NUDGE_AFTER:-120}"
 STATUS_CONTEXT_STEP="${AGENT_STATUS_CONTEXT_STEP:-10}"
 STATUS_TASK_MAX=120
 STATUS_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/agent/status"
+# Antigravity CLI: line 1 is "<session key> <conversation id>", the first
+# conversation that agy process ran and so its bus session (onboard --agy --once).
+AGY_BRIEFED="${XDG_STATE_HOME:-$HOME/.local/state}/agent/agy-briefed"
 
 # status_dir -> this session's state directory, or nothing when there is no
 # session to describe (no key: a timer, a pinned `none`, a manual shell).
@@ -831,12 +836,23 @@ status_publish() {
     case "$_pb_ctx" in '' | *[!0-9]*) _pb_ctx='' ;; esac
     case "$_pb_ctxw" in '' | *[!0-9]*) _pb_ctxw='' ;; esac
     [ -n "$_pb_ctx" ] && _pb_body="$_pb_body (context $_pb_ctx%)"
+    # An Antigravity CLI session's line also names the harness and the
+    # conversation, which the card needs to build agy's link instead of claude.ai's.
+    _pb_harness=''
+    _pb_rconv=''
     if [ -r "$1/remote" ]; then
         _pb_remote=$(status_field "$1/remote" 1)
+        _pb_harness=$(status_field "$1/remote" 2)
+        _pb_rconv=$(status_field "$1/remote" 3)
     else
         _pb_remote=${CLAUDE_CODE_BRIDGE_SESSION_ID:-}
     fi
     status_remote_ok "$_pb_remote" || _pb_remote=''
+    if [ -z "$_pb_remote" ] || [ "$_pb_harness" != agy ]; then
+        _pb_harness=''
+        _pb_rconv=''
+    fi
+    status_remote_ok "$_pb_rconv" || _pb_rconv=''
     # The branch's pull request, as `wake` last found it (status_pr_check). Only
     # a cached answer: a hook never waits on GitHub.
     _pb_pr=''
@@ -860,6 +876,7 @@ status_publish() {
         --arg t "$_pb_task" --arg ta "$_pb_task_at" --arg h "$(bus_hostname)" \
         --arg b "$_pb_branch" --arg bp "$_pb_bpath" --arg w "$_pb_wait" --arg wa "$_pb_wait_at" \
         --arg c "$_pb_ctx" --arg cw "$_pb_ctxw" --arg r "$_pb_remote" \
+        --arg hn "$_pb_harness" --arg rc "$_pb_rconv" \
         --arg mo "$_pb_mname" --arg ef "$_pb_effort" --arg pr "$_pb_pr" \
         '{kind:"status", session:$s, state:$st, since:$since, task:$t, task_at:$ta, host:$h,
           branch:$b, branch_path:$bp}
@@ -867,6 +884,8 @@ status_publish() {
          + if $c == "" then {} else {context:($c | tonumber)} end
          + if $cw == "" or $c == "" then {} else {context_window:($cw | tonumber)} end
          + if $r == "" then {} else {remote_session:$r} end
+         + if $hn == "" then {} else {harness:$hn} end
+         + if $rc == "" then {} else {remote_conversation:$rc} end
          + if $mo == "" then {} else {model:$mo} end
          + if $ef == "" or $mo == "" then {} else {effort:$ef} end
          + if $pr == "" then {} else {pr:$pr} end')
@@ -1058,6 +1077,58 @@ status_remote_ok() {
     [ "${#1}" -le 80 ]
 }
 
+# status_agy_remote <dir> -> "<instance> agy [<conversation>]", the Remote
+# Control address of this Antigravity CLI session, which the Fleet card opens as
+# https://antigravity.google.com/r/<instance>?p=c%2F<conversation>. Fails for any
+# other harness, and while agy has no instance. agy gives no hook, env var or
+# status line its instance id. It logs it, to the file that is its stdout, about
+# a second after it starts ("[remote-control-<uuid>-v2] Starting V2 remote control
+# connection"), and keeps it for the process's life, with or without a client
+# attached (wile, agy 1.5.25, 2026-12-05). The conversation is the process's bus
+# session, from AGY_BRIEFED. Once both are known the cached line stands. Until
+# the instance is, the log, which only grows, is searched at most once a minute.
+status_agy_remote() {
+    case "$SESSION_SUPERVISOR" in '' | *[!0-9]*) return 1 ;; esac
+    case $(ps -o comm= -p "$SESSION_SUPERVISOR" 2>/dev/null) in
+        agy | */agy) ;;
+        *) return 1 ;;
+    esac
+    _ar_id=''
+    _ar_was=$(sed -n '1p' "$1/remote" 2>/dev/null) || _ar_was=''
+    case "$_ar_was" in
+        *' agy '?*)
+            printf '%s\n' "$_ar_was"
+            return 0
+            ;;
+        *' agy') _ar_id=${_ar_was%% *} ;;
+    esac
+    if [ -z "$_ar_id" ]; then
+        _ar_probe="$1/agyprobe"
+        if [ -e "$_ar_probe" ] && [ $(($(date -u +%s) - $(mtime_epoch "$_ar_probe"))) -lt 60 ]; then
+            return 1
+        fi
+        : >"$_ar_probe" 2>/dev/null || true
+        # A regular file: under a terminal of its own, stdout would be the tty.
+        _ar_log=/proc/$SESSION_SUPERVISOR/fd/1
+        [ -f "$_ar_log" ] || return 1
+        _ar_id=$(sed -n '/\[remote-control-[0-9a-f-]*-v2\] Starting V2 remote control/{
+            s/.*\[remote-control-\([0-9a-f-]*-v2\)\].*/\1/p
+            q
+        }' "$_ar_log" 2>/dev/null) || _ar_id=''
+        status_remote_ok "$_ar_id" || return 1
+        rm -f "$_ar_probe" 2>/dev/null
+    fi
+    _ar_conv=''
+    _ar_first=$(sed -n '1p' "$AGY_BRIEFED" 2>/dev/null) || _ar_first=''
+    case "$_ar_first" in "$SESSION_KEY "*) _ar_conv=${_ar_first#* } ;; esac
+    status_remote_ok "$_ar_conv" || _ar_conv=''
+    if [ -n "$_ar_conv" ]; then
+        printf '%s agy %s\n' "$_ar_id" "$_ar_conv"
+    else
+        printf '%s agy\n' "$_ar_id"
+    fi
+}
+
 # status_context <dir> -- record the status line's JSON (stdin) for the next post.
 status_context() {
     # A session with no status directory has never posted: nothing to correct.
@@ -1075,6 +1146,8 @@ status_context() {
     # wins; the status line's field covers a harness that does not export it.
     _cx_remote=${CLAUDE_CODE_BRIDGE_SESSION_ID:-$(printf '%s' "$_cx" | cut -f3)}
     status_remote_ok "$_cx_remote" || _cx_remote=''
+    # Antigravity CLI's status line has no such field (status_agy_remote).
+    [ -n "$_cx_remote" ] || _cx_remote=$(status_agy_remote "$1") || _cx_remote=''
     # Both land on the card as text: a short word, and a short plain name.
     _cx_effort=$(printf '%s' "$_cx" | cut -f4)
     case "$_cx_effort" in '' | *[!a-z]*) _cx_effort=- ;; esac
@@ -1092,9 +1165,13 @@ status_context() {
     fi
     case "$_cx_used" in '' | *[!0-9]*) _cx_used='' ;; esac
     case "$_cx_win" in '' | *[!0-9]*) _cx_win=0 ;; esac
-    _cx_was=$(status_field "$1/remote" 1)
+    # The whole line: an agy session's conversation can arrive after its instance.
+    _cx_was=$(sed -n '1p' "$1/remote" 2>/dev/null) || _cx_was=''
+    # A new link (agy's instance turns up after the session's first post, and
+    # Remote Control can be switched on mid-session) posts at once, like a new model.
     if [ "$_cx_remote" != "$_cx_was" ]; then
         if [ -n "$_cx_remote" ]; then status_put "$1/remote" "$_cx_remote"; else rm -f "$1/remote"; fi
+        [ ! -r "$1/posted" ] || _cx_moved=1
     fi
     if [ -z "$_cx_used" ]; then
         rm -f "$1/context" 2>/dev/null
@@ -1452,7 +1529,7 @@ case "$cmd" in
                     exit 0
                 fi
                 require_env
-                _ob_mark="${XDG_STATE_HOME:-$HOME/.local/state}/agent/agy-briefed"
+                _ob_mark=$AGY_BRIEFED
                 _ob_line="$SESSION_KEY $_ob_conv"
                 # This process has its bus session already. A conversation
                 # beside it (marker lines 2+ list those already told) is told

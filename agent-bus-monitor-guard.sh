@@ -151,6 +151,36 @@ monitor_armed() {
     return 1
 }
 
+# agy_side_conversation -> 0 when this Stop is for a conversation beside the
+# bus session. One agy process can run several: a Remote Control client starts
+# its own, and so do a new chat in the TUI and a /clear. agent-bus-cli.sh's
+# `onboard --agy --once` briefs only the first conversation of each process and
+# records it in a marker file ("<session key> <conversation id>"); any other has
+# no monitor of its own to keep, and turning it back to arm one would put a
+# second monitor in the process to race the first for every delivery. Compares
+# the key's pid and start time with this hook's agy, so a marker left by an
+# earlier process never matches. Any doubt answers "not side": the guard then
+# does what it always did.
+agy_side_conversation() {
+    _mk=$(sed -n 1p "${XDG_STATE_HOME:-$HOME/.local/state}/agent/agy-briefed" 2>/dev/null)
+    case "$_mk" in *' '?*) ;; *) return 1 ;; esac
+    _cv=$(printf '%s' "$input" |
+        sed -n 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    [ -n "$_cv" ] || _cv=${ANTIGRAVITY_CONVERSATION_ID:-}
+    [ -n "$_cv" ] || return 1
+    _sp=$(supervisor_pid)
+    [ -n "$_sp" ] && [ -r "/proc/$_sp/stat" ] || return 1
+    # Field 22 of stat, counted after comm's closing ')' (comm may hold spaces).
+    _st=$(sed 's/.*) //' "/proc/$_sp/stat" 2>/dev/null | cut -d' ' -f20)
+    case "${_mk%% *}" in *"-$_sp-$_st") ;; *) return 1 ;; esac
+    [ "${_mk#* }" != "$_cv" ]
+}
+
+if [ -n "$agy" ] && agy_side_conversation; then
+    record_stop
+    allow
+fi
+
 # Monitor already armed -> fine to stop.
 if monitor_armed; then
     record_stop

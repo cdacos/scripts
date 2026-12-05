@@ -1129,6 +1129,21 @@ status_agy_remote() {
     fi
 }
 
+# status_agy_note <dir> -- record this agy session's Remote Control address
+# (status_agy_remote) for the next post; 0 when it changed. agy runs its status
+# line only for the conversation its TUI shows, and an agent's bus conversation
+# runs beside an empty one there, so the status line may never run for it
+# (wile, agy 1.5.25, 2026-12-05). PreInvocation (`status --hook prompt`) fires
+# on every turn, so it records the address too.
+status_agy_note() {
+    [ -n "$1" ] || return 1
+    mkdir -p "$1" 2>/dev/null || return 1
+    _an_line=$(status_agy_remote "$1") || return 1
+    _an_was=$(sed -n '1p' "$1/remote" 2>/dev/null) || _an_was=''
+    [ "$_an_line" != "$_an_was" ] || return 1
+    status_put "$1/remote" "$_an_line"
+}
+
 # status_context <dir> -- record the status line's JSON (stdin) for the next post.
 status_context() {
     # A session with no status directory has never posted: nothing to correct.
@@ -1620,11 +1635,13 @@ case "$cmd" in
                         # here and never leaves this process.
                         _st_from=''
                         [ -t 0 ] || _st_from=$(jq -r '.prompt // "" | .[0:19]' 2>/dev/null) || _st_from=''
+                        # A new agy link reposts too (status_agy_note).
+                        _st_force=''
+                        status_agy_note "$(status_dir)" && _st_force=force
                         if [ "$_st_from" != '<task-notification>' ] && status_unwait; then
-                            status_mark_active async force
-                        else
-                            status_mark_active async
+                            _st_force=force
                         fi
+                        status_mark_active async "$_st_force"
                         ;;
                     stop) status_mark_stop ;;
                     idle) status_idle_check now ;;

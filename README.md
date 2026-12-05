@@ -330,9 +330,11 @@ never race in one process. `agy` has no `SessionEnd`, `Notification` or
   `https://antigravity.google.com/r/<instance>?p=c%2F<conversation id>`, with the
   instance from `/remote-control` and the id from line 1 of
   `~/.local/state/agent/agy-briefed`. The agent's name on the Fleet card links there:
-  agy tells no hook or status line its instance, so the status line's hook reads it
-  from agy's own log (the file its stdout is) and posts it with `harness: "agy"` and
-  the conversation. A new chat there is a side conversation. In the tmux pane,
+  agy tells no hook or status line its instance, so `status --hook prompt` (from
+  `PreInvocation`, every turn) reads it from agy's own log (the file its stdout is)
+  and posts it with `harness: "agy"` and the conversation. The status line cannot be
+  relied on for this: agy runs it only for the conversation its TUI shows, which is
+  not the bus one. A new chat there is a side conversation. In the tmux pane,
   `/resume <id>` switches the TUI to it.
 
 ## Install

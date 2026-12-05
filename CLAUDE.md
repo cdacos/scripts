@@ -115,9 +115,15 @@ POSIX-sh curl/jq client for the agent-bus HTTP API (service in `../agent-bus`). 
   monitor paragraphs for Antigravity CLI and wraps the text in its hook JSON
   (`{"injectSteps":[{"systemMessage":{"systemMessage":...}}]}`); the Claude Code text must stay
   byte-identical when the agy text changes. agy runs `SessionStart` only for a new
-  conversation, never on `--continue`, so its hook is PreInvocation with `--once`: brief when the
-  marker `agent/agy-briefed` (session key + conversationId) differs, else answer `{}`. The
-  heartbeat and status pruning ride the briefing, so they run once per agy restart too.
+  conversation, never on `--continue`, so its hook is PreInvocation with `--once`: brief the
+  first conversation of each agy process (marker `agent/agy-briefed`: session key + its
+  conversationId), else answer `{}`. **Only that conversation is the bus session.** One agy
+  process runs several (a Remote Control client's chat, a new TUI chat, a `/clear`), and
+  briefing each one reaped the other's wake in a loop every few seconds (wile, 2026-12-05).
+  The others get a one-time SIDE CONVERSATION note (their ids are marker lines 2+), and
+  `agent-bus-monitor-guard.sh --agy` reads line 1 to let them stop unarmed. A `/clear` therefore
+  loses the bus session until a restart. The heartbeat and status pruning ride the briefing,
+  so they run once per agy restart too.
 
 ## agent-bus-fsd.sh
 

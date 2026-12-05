@@ -311,16 +311,25 @@ The bus wiring is two hooks in `agy`'s format. chezmoi installs them as
 | `Stop`          | `agent-bus-monitor-guard.sh --agy`           | `Stop`                             |
 
 The briefing rides `PreInvocation` because `agy` runs `SessionStart` only for a new
-conversation, never for one resumed with `--continue`. `--once` keeps it to one briefing
-per `agy` process and conversation. `agy` has no `SessionEnd`, `Notification` or
+conversation, never for one resumed with `--continue`. `--once` briefs only the first
+conversation each `agy` process runs, and that conversation is the bus session. One
+`agy` process can run others beside it: a Remote Control client starts its own chat, and
+so do a new chat in the TUI and a `/clear`. Those get a one-time note that they are not
+the bus session, and the `Stop` guard lets them stop without a monitor, so two monitors
+never race in one process. `agy` has no `SessionEnd`, `Notification` or
 `UserPromptSubmit` hooks, so on an `agy` box:
 - a restarted session's handle is freed by the bus's 15-minute expiry, not by
   `unregister`;
 - idle reaches the Fleet card from `wake`'s polls after 5 minutes, not from `idle_prompt`;
 - there is no "waiting on the operator" state and no task nudge;
-- after a `/clear`, the new conversation is briefed (and re-arms) at its first message.
-  Until then the old monitor is still running but no longer reaches the agent, so send
-  it something after clearing.
+- a `/clear` takes the agent off the bus until it restarts: the conversation it starts
+  is a side one, and the old monitor no longer reaches the agent. Restart the unit
+  instead of clearing.
+- to watch or talk to the bus session from the Antigravity app, open that conversation:
+  `https://antigravity.google.com/r/<instance>?p=c%2F<conversation id>`, with the
+  instance from `/remote-control` and the id from line 1 of
+  `~/.local/state/agent/agy-briefed`. A new chat there is a side conversation. In the
+  tmux pane, `/resume <id>` switches the TUI to it.
 
 ## Install
 

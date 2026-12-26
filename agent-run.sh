@@ -66,7 +66,7 @@
 #   AGENT_CLAUDE_ARGS   claude's flag list, word-split         (default: below)
 #   AGENT_AGY_ARGS      agy's flag list, word-split            (default: below)
 #   AGENT_MODEL         --model; empty = the harness default   (default: empty)
-#   AGENT_EFFORT        --effort level; empty = don't pass it  (default: xhigh
+#   AGENT_EFFORT        --effort level; empty = don't pass it  (default: medium
 #                       for claude, empty for agy)
 #                       Passed on the command line because effortLevel in
 #                       settings.json did not survive restarts: sessions came
@@ -121,7 +121,7 @@ AGENT_UNIT="${AGENT_UNIT:-agent-claude.service}"
 # background: the wrong one is how an agent comes back alive but deaf.
 case "$AGENT_HARNESS" in
     claude)
-        AGENT_EFFORT="${AGENT_EFFORT-xhigh}"
+        AGENT_EFFORT="${AGENT_EFFORT-medium}"
         _arm='Arm your agent-bus monitor now (agent-bus-cli.sh wake with Bash run_in_background, not the Monitor tool)'
         ;;
     agy)

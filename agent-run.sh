@@ -65,7 +65,11 @@
 #   AGENT_WORKDIR       cwd for the session                    (default: ~/src)
 #   AGENT_CLAUDE_ARGS   claude's flag list, word-split         (default: below)
 #   AGENT_AGY_ARGS      agy's flag list, word-split            (default: below)
-#   AGENT_MODEL         --model; empty = the harness default   (default: empty)
+#   AGENT_MODEL         --model; empty = don't pass it         (default: opus
+#                       for claude, empty for agy)
+#                       Passed on the command line because --continue keeps the
+#                       model the conversation last used, so a restart alone
+#                       never moves a resumed agent to a newer Opus.
 #   AGENT_EFFORT        --effort level; empty = don't pass it  (default: medium
 #                       for claude, empty for agy)
 #                       Passed on the command line because effortLevel in
@@ -112,7 +116,6 @@ AGENT_NAME="${AGENT_NAME:-$(id -un)}"
 AGENT_WORKDIR="${AGENT_WORKDIR:-$HOME/src}"
 AGENT_CLAUDE_ARGS="${AGENT_CLAUDE_ARGS:---dangerously-skip-permissions --thinking-display summarized}"
 AGENT_AGY_ARGS="${AGENT_AGY_ARGS:---dangerously-skip-permissions}"
-AGENT_MODEL="${AGENT_MODEL:-}"
 AGENT_RESUME="${AGENT_RESUME:-1}"
 AGENT_UNIT="${AGENT_UNIT:-agent-claude.service}"
 # One prompt for both paths. It has to read correctly on a resumed session AND
@@ -121,6 +124,7 @@ AGENT_UNIT="${AGENT_UNIT:-agent-claude.service}"
 # background: the wrong one is how an agent comes back alive but deaf.
 case "$AGENT_HARNESS" in
     claude)
+        AGENT_MODEL="${AGENT_MODEL-opus}"
         AGENT_EFFORT="${AGENT_EFFORT-medium}"
         _arm='Arm your agent-bus monitor now (agent-bus-cli.sh wake with Bash run_in_background, not the Monitor tool)'
         ;;
@@ -128,6 +132,7 @@ case "$AGENT_HARNESS" in
         # Empty: the model's own default level, which is what Carlos chose for
         # the first agy box (wile, 2026-12-04).
         AGENT_EFFORT="${AGENT_EFFORT-}"
+        AGENT_MODEL="${AGENT_MODEL-}"
         # IsDaemon: see onboard_briefing in agent-bus-cli.sh.
         _arm='Arm your agent-bus monitor now (run agent-bus-cli.sh wake as a background command with IsDaemon: true, and do not wait for it: it long-polls until mail arrives, which can take hours, and you are woken when it exits)'
         ;;

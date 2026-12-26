@@ -291,7 +291,7 @@ Per-box overrides go in `~/.config/agent/run.conf` (`AGENT_NAME`,
 `AGENT_KEEP_VERSIONS`, `AGENT_HARNESS`, `AGENT_AGY_ARGS`, `AGENT_MODEL`). Set
 `AGENT_UPDATE_MODE=notify` on a box that should report drift and never act on it, or
 `AGENT_RESUME=0` on one whose agent should always start from a clean context.
-`AGENT_EFFORT` (default `xhigh`) is passed as `--effort` on every launch; set it empty to
+`AGENT_EFFORT` (default `medium`) is passed as `--effort` on every launch; set it empty to
 fall back to the harness default.
 
 #### Antigravity CLI instead of Claude Code

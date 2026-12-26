@@ -24,6 +24,11 @@ Environment=CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
 # ceiling so the bus briefing's `timeout: 2147483647` wake lives ~24.8 days, not 2h.
 # Only the ceiling moves; default foreground timeouts are unchanged (2026-09-30).
 Environment=BASH_MAX_TIMEOUT_MS=2147483647
+# No Claude Code auto-memory: agents wrote memories that nobody reviewed. Guidance lives
+# in the managed CLAUDE.md and each repo's docs, and facts about one box in
+# ~/.claude/local.md. With this set, a session neither loads MEMORY.md nor is told to
+# write to it (checked on 2.1.358, 2026-12-26).
+Environment=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 # claude is a TUI and wants a controlling terminal, which a plain ExecStart has
 # not got. script(1) supplies a real pty and stays in the foreground, so systemd
 # supervises this process directly and Restart=always behaves. tmux nested inside
